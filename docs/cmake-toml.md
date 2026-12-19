@@ -173,6 +173,14 @@ To specify package features you can use the following syntax: `imgui[docking-exp
 
 The `overlay-ports` feature allows you to embed vcpkg ports inside your project, without having to fork the main vcpkg registry or creating a custom registry. You can find more information in the relevant [documentation](https://learn.microsoft.com/en-us/vcpkg/concepts/overlay-ports). The `overlay-triplets` feature allows you to customize triplets and change the default behavior (for example always preferring static libraries on Windows). To specify both in one go you can do `[vcpkg].overlay = "vcpkg-overlay"`.
 
+To cross-compile, specify the project toolchain and the vcpkg target triplet in a fresh build directory:
+
+```sh
+cmake -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=cmake/cross.cmake -DVCPKG_TARGET_TRIPLET=arm64-linux
+```
+
+With `[vcpkg]` enabled, cmkr chainloads the project toolchain through vcpkg. An explicit `VCPKG_CHAINLOAD_TOOLCHAIN_FILE` takes precedence over `CMAKE_TOOLCHAIN_FILE`. The target triplet selects the compiler for dependencies independently. To use the same toolchain for packages, set `VCPKG_CHAINLOAD_TOOLCHAIN_FILE` in a [custom triplet](https://learn.microsoft.com/en-us/vcpkg/users/triplets#vcpkg_chainload_toolchain_file). Use a fresh build directory when enabling vcpkg or changing toolchains or triplets.
+
 For a concrete example of all the features, take a look at the [vcpkg_template](https://github.com/build-cpp/vcpkg_template) repository.
 
 ## Packages
