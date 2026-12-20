@@ -950,35 +950,6 @@ void generate_cmake(const char *path, const parser::Project *parent_project) {
     gen.conditional_includes(project.include_before);
     gen.conditional_cmake(project.cmake_before);
 
-    if (!project.project_name.empty()) {
-        auto languages = std::make_pair("LANGUAGES", project.project_languages[""]);
-        auto version = std::make_pair("VERSION", project.project_version);
-        auto description = std::make_pair("DESCRIPTION", project.project_description);
-        cmd("project")(project.project_name, languages, version, description);
-
-        for (const auto &language : project.project_languages[""]) {
-            if (language == "CSharp") {
-                cmd("include")("CSharpUtilities").endl();
-                break;
-            }
-        }
-
-        gen.handle_condition(project.project_languages, [&cmd](const std::string &condition, const std::vector<std::string> &languages) {
-            if (!condition.empty()) {
-                cmd("enable_language")(languages).endl();
-                for (const auto &language : languages) {
-                    if (language == "CSharp") {
-                        cmd("include")("CSharpUtilities").endl();
-                        break;
-                    }
-                }
-            }
-        });
-    }
-
-    gen.conditional_includes(project.include_after);
-    gen.conditional_cmake(project.cmake_after);
-
     if (project.vcpkg.enabled()) {
         if (!is_root_project) {
             throw std::runtime_error("[vcpkg] is only supported in the root project");
@@ -1021,10 +992,36 @@ void generate_cmake(const char *path, const parser::Project *parent_project) {
             cmd("message")("STATUS", "Fetching vcpkg (" + version_name + ")...");
             cmd("FetchContent_Declare")("vcpkg", vcpkg_args);
             cmd("FetchContent_MakeAvailable")("vcpkg").endl();
+            comment("Let vcpkg detect the host during project() when the architecture is empty");
             cmd("if")("CMAKE_HOST_SYSTEM_NAME", "STREQUAL", "Darwin", "AND", "CMAKE_OSX_ARCHITECTURES", "STREQUAL", RawArg("\"\""));
-                cmd("set")("CMAKE_OSX_ARCHITECTURES", "${CMAKE_HOST_SYSTEM_PROCESSOR}", "CACHE", "STRING", RawArg("\"\""), "FORCE");
+                cmd("unset")("CMAKE_OSX_ARCHITECTURES", "CACHE");
+                cmd("unset")("CMAKE_OSX_ARCHITECTURES");
+            cmd("endif")().endl();
+
+            comment("Changing toolchains in an existing build can discard the cached cross-compiler");
+            cmd("if")("CMAKE_PROJECT_NAME", "AND", "NOT", "CMKR_VCPKG_TOOLCHAIN", "STREQUAL", "${vcpkg_SOURCE_DIR}/scripts/buildsystems/vcpkg.cmake");
+                cmd("message")("FATAL_ERROR", "Configure in a fresh build directory to enable vcpkg and specify your toolchain again.");
+            cmd("endif")().endl();
+
+            comment("Chainload the project toolchain through vcpkg; triplets select package compilers");
+            cmd("if")("NOT", "VCPKG_CHAINLOAD_TOOLCHAIN_FILE");
+                cmd("set")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE", RawArg("\"${CMAKE_TOOLCHAIN_FILE}\""));
             cmd("endif")();
-            cmd("include")("${vcpkg_SOURCE_DIR}/scripts/buildsystems/vcpkg.cmake");
+            cmd("if")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE");
+                const RawArg toolchain("\"${VCPKG_CHAINLOAD_TOOLCHAIN_FILE}\"");
+                cmd("if")("NOT", "IS_ABSOLUTE", toolchain, "AND", "EXISTS", "${CMAKE_BINARY_DIR}/${VCPKG_CHAINLOAD_TOOLCHAIN_FILE}");
+                    cmd("set")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "${CMAKE_BINARY_DIR}/${VCPKG_CHAINLOAD_TOOLCHAIN_FILE}");
+                cmd("endif")();
+                cmd("get_filename_component")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE", toolchain, "ABSOLUTE");
+                cmd("if")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "MATCHES", "/scripts/buildsystems/vcpkg[.]cmake$");
+                    cmd("unset")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "CACHE");
+                    cmd("unset")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE");
+                cmd("else")();
+                    cmd("set")("VCPKG_CHAINLOAD_TOOLCHAIN_FILE", toolchain, "CACHE", "FILEPATH", "Project toolchain", "FORCE");
+                cmd("endif")();
+            cmd("endif")();
+            cmd("set")("CMKR_VCPKG_TOOLCHAIN", "${vcpkg_SOURCE_DIR}/scripts/buildsystems/vcpkg.cmake", "CACHE", "INTERNAL", "Configured vcpkg toolchain");
+            cmd("set")("CMAKE_TOOLCHAIN_FILE", RawArg("\"${CMKR_VCPKG_TOOLCHAIN}\""));
         cmd("endif")();
         endl();
         // clang-format on
@@ -1100,6 +1097,35 @@ void generate_cmake(const char *path, const parser::Project *parent_project) {
         ofs << "  \"version-string\": \"none\"\n";
         ofs << "}\n";
     }
+
+    if (!project.project_name.empty()) {
+        auto languages = std::make_pair("LANGUAGES", project.project_languages[""]);
+        auto version = std::make_pair("VERSION", project.project_version);
+        auto description = std::make_pair("DESCRIPTION", project.project_description);
+        cmd("project")(project.project_name, languages, version, description);
+
+        for (const auto &language : project.project_languages[""]) {
+            if (language == "CSharp") {
+                cmd("include")("CSharpUtilities").endl();
+                break;
+            }
+        }
+
+        gen.handle_condition(project.project_languages, [&cmd](const std::string &condition, const std::vector<std::string> &languages) {
+            if (!condition.empty()) {
+                cmd("enable_language")(languages).endl();
+                for (const auto &language : languages) {
+                    if (language == "CSharp") {
+                        cmd("include")("CSharpUtilities").endl();
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    gen.conditional_includes(project.include_after);
+    gen.conditional_cmake(project.cmake_after);
 
     if (!project.packages.empty()) {
         comment("Packages");
@@ -1412,8 +1438,8 @@ void generate_cmake(const char *path, const parser::Project *parent_project) {
                 }
             }
 
-            // Improve IDE support
-            if (resolved_target_type != parser::target_interface) {
+            // Keep cmake.toml visible in IDEs without passing it to template source processors.
+            if (tmplate == nullptr && resolved_target_type != parser::target_interface) {
                 msources[""].insert("cmake.toml");
             }
 
@@ -1453,7 +1479,8 @@ void generate_cmake(const char *path, const parser::Project *parent_project) {
                 case parser::target_shared:
                 case parser::target_static:
                 case parser::target_object:
-                    if (!contains_language_source(sources)) {
+                    // Templates can generate compilable sources from inputs such as schemas.
+                    if (tmplate == nullptr && !contains_language_source(sources)) {
                         std::string extensions;
                         for (const auto &language : project_extensions) {
                             if (!extensions.empty()) {
